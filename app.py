@@ -1,266 +1,472 @@
-import streamlit as st
-import pymupdf
-import re
 import json
-import pandas as pd
-
+import re
 from io import BytesIO
+
+import pandas as pd
+import pymupdf
+import streamlit as st
+import textwrap
 
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.metrics.pairwise import cosine_similarity
 
-from src.ai_matcher import generate_skill_profile
-from src.platform_search import get_platform_search_links
+from src.ai_matcher import (
+    extract_resume_skills,
+    generate_role_recommendations,
+    generate_skill_profile,
+)
 
 from src.database import (
+    clear_analysis_history,
+    delete_analysis,
+    get_analysis_history,
     initialize_database,
     save_analysis,
-    get_analysis_history,
-    delete_analysis,
-    clear_analysis_history,
 )
 
+from src.platform_search import get_platform_search_links
 
-# ==========================================
+
+def render_html(html, **kwargs):
+    st.html(textwrap.dedent(html).strip())
+
+
+# =========================================================
 # PAGE CONFIGURATION
-# ==========================================
+# =========================================================
 
 st.set_page_config(
-    page_title="AI Resume Analyzer & Job Matcher",
-    page_icon="📄",
-    layout="wide"
+    page_title="AI Resume Assistant",
+    page_icon="🧠",
+    layout="wide",
+    initial_sidebar_state="expanded",
 )
+
+MAX_FILE_SIZE = 10 * 1024 * 1024
 
 initialize_database()
 
 
-# ==========================================
-# CUSTOM DESIGN
-# ==========================================
+# =========================================================
+# CUSTOM CSS - PURPLE NEON DASHBOARD
+# =========================================================
+render_html(
+    """
+    <style>
+    @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap');
 
-st.markdown("""
-<style>
-    .main-header {
-        background: #172554;
-        padding: 16px 20px;
-        border-radius: 10px;
-        color: white;
-        margin: 0 0 12px 0;
+    :root {
+        --bg: #080518;
+        --sidebar: #0b071c;
+        --panel: #100b22;
+        --purple: #a000ff;
+        --pink: #e34cff;
+        --text: #f7f2ff;
+        --muted: #c9bfdc;
     }
 
-    .main-header h2 {
+    html, body, [class*="css"] {
+        font-family: 'Inter', sans-serif;
+    }
+
+    .stApp {
+        background:
+            radial-gradient(circle at 45% 20%,
+            rgba(80, 0, 150, .13), transparent 34%),
+            var(--bg);
+        color: var(--text);
+        overflow-x: hidden;
+    }
+
+    [data-testid="stHeader"] {
+        background: transparent;
+    }
+
+    /* SIDEBAR */
+    [data-testid="stSidebar"] {
+        background: var(--sidebar);
+        border-right: 1px solid #30204f;
+        min-width: 250px;
+    }
+
+    [data-testid="stSidebar"] > div:first-child {
+        padding-top: .8rem;
+    }
+
+    .brand {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        margin: 2px 0 24px;
+    }
+
+    .brand-icon {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        min-width: 48px;
+        height: 48px;
+        border: 2px solid #d72cff;
+        border-radius: 50%;
+        color: #f16bff;
+        font-size: 25px;
+        box-shadow: 0 0 17px rgba(195, 30, 255, .65);
+    }
+
+    .brand-title {
         color: white;
+        font-size: 17px;
+        font-weight: 800;
+    }
+
+    .brand-subtitle {
+        color: #d4c9e7;
+        font-size: 11px;
+        margin-top: 4px;
+    }
+
+    .sidebar-rule {
+        border-top: 1px solid #493266;
+        margin: 14px 0 8px;
+    }
+
+    /* MAIN CONTENT */
+    .block-container {
+        max-width: 100% !important;
+        padding-top: .8rem !important;
+        padding-bottom: .5rem !important;
+        padding-left: 1rem !important;
+        padding-right: 1rem !important;
+    }
+
+    .intro {
+        font-size: 17px;
+        font-weight: 500;
+        color: #f7f2ff;
+        margin: 10px 0 14px;
+    }
+
+    /* UPLOAD BOX */
+    .upload-shell {
+        padding: 12px;
+        border: 1px solid #a52aff;
+        border-radius: 20px;
+        background: linear-gradient(140deg, #1a0b40, #100a2c);
+        box-shadow: 0 0 14px rgba(133, 20, 220, .25);
+        margin-bottom: 6px;
+    }
+
+    .upload-inner {
+        border: 2px dashed #e34cff;
+        border-radius: 16px;
+        text-align: center;
+        padding: 12px 10px;
+    }
+
+    .pdf-icon {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 52px;
+        height: 52px;
+        border-radius: 50%;
+        background: radial-gradient(circle, #e000ff, #6900c8);
+        box-shadow: 0 0 22px rgba(202, 0, 255, .6);
+        font-size: 25px;
+    }
+
+    .upload-title {
         font-size: 21px;
-        margin: 0;
-        line-height: 1.3;
+        font-weight: 800;
+        color: white;
+        margin: 5px 0;
     }
 
-    .main-header p {
-        color: #bfdbfe;
-        margin: 4px 0 0 0;
+    .upload-subtitle {
+        color: #e8def5;
         font-size: 12px;
     }
 
-    .app-shell {
-        border: 1px solid #e5e7eb;
-        border-radius: 14px;
-        padding: 12px;
-        background: #ffffff;
+    .upload-meta {
+        text-align: center;
+        color: #eee6fa;
+        font-size: 12px;
+        margin: 6px 0;
     }
 
-    .nav-panel {
-        padding: 8px 4px 8px 2px;
-    }
 
-    .nav-panel h3 {
-        font-size: 15px;
-        margin: 0 0 12px 4px;
-        color: #1f2937;
-    }
-
-    .content-panel {
-        border: 1px solid #e5e7eb;
-        border-radius: 10px;
-        padding: 14px 16px;
-        min-height: 170px;
-        background: #ffffff;
-    }
-
-    div.stButton > button {
-        border-radius: 8px;
-        min-height: 38px;
-        padding: 7px 12px;
-    }
-
-    div.stButton > button[kind="primary"] {
-        background-color: #2563eb;
-        border-color: #2563eb;
+    /* SECTION LABELS */
+    .section-label {
         color: white;
+        font-size: 15px;
+        font-weight: 700;
+        margin: 10px 0 5px;
+    }
+
+    /* REAL FILE UPLOADER */
+    div[data-testid="stFileUploader"] {
+        margin-top: 3px;
+        width: 100%;
+    }
+
+    div[data-testid="stFileUploaderDropzone"] {
+        background: transparent !important;
+        border: none !important;
+        box-shadow: none !important;
+        padding: 7px !important;
+        display: flex !important;
+        justify-content: center !important;
+        align-items: center !important;
+    }
+
+    div[data-testid="stFileUploaderDropzone"]:hover {
+        border-color: #df4cff;
+    }
+
+    div[data-testid="stFileUploaderDropzone"] p,
+    div[data-testid="stFileUploaderDropzone"] small {
+        display: none !important;
+    }
+
+
+    div[data-testid="stFileUploaderDropzone"] button {
+        background: linear-gradient(90deg, #8500ed, #bd00ff);
+        color: white;
+        border: 0;
+        border-radius: 10px;
+        font-weight: 700;
+        display: block;
+        margin: 0 auto !important;
+    }
+
+    /* JOB ROLE INPUT */
+    div[data-testid="stTextInput"] input {
+        background: #211737;
+        border: 1px solid #9875c7;
+        border-radius: 12px;
+        color: white;
+        min-height: 42px;
+    }
+
+    div[data-testid="stTextInput"] input:focus {
+        border-color: #e34cff;
+        box-shadow: 0 0 0 1px #e34cff;
+    }
+
+    /* BUTTONS */
+    div.stButton > button {
+        border-radius: 12px;
+        border: 1px solid #76519b;
+        background: #17102d;
+        color: white;
+        min-height: 40px;
         font-weight: 600;
     }
 
-    div.stButton > button[kind="primary"]:hover {
-        background-color: #1d4ed8;
-        border-color: #1d4ed8;
+    div.stButton > button[kind="primary"] {
+        background: linear-gradient(90deg, #8500ed, #bd00ff);
+        color: white;
+        border: 1px solid #e34cff;
+        border-radius: 28px;
+        min-height: 45px;
+        font-size: 15px;
+        font-weight: 800;
+        box-shadow: 0 0 16px rgba(160, 0, 255, .42);
     }
 
-    [data-testid="stFileUploader"] {
-        margin-bottom: 8px;
+    div.stButton > button:hover {
+        border-color: #ef83ff;
+        color: white;
+        box-shadow: 0 0 12px rgba(180, 40, 255, .25);
     }
 
-    @media (max-width: 700px) {
-        .main-header {
-            padding: 14px 16px;
+    /* RIGHT SIDE PANELS */
+    .panel {
+        background: linear-gradient(145deg, #130d28, #0d091b);
+        border: 1px solid #51406e;
+        border-radius: 16px;
+        padding: 11px;
+        margin-bottom: 10px;
+        min-width: 0;
+    }
+
+    .panel-heading {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        font-size: 18px;
+        font-weight: 800;
+        color: white;
+        margin-bottom: 6px;
+    }
+
+    .panel-heading span {
+        color: #e45aff;
+        font-size: 12px;
+        font-weight: 700;
+    }
+
+    .history-row, .role-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        width: 100%;
+        box-sizing: border-box;
+        padding: 14px 16px;
+        margin-bottom: 10px;
+        border-radius: 12px;
+        background: #17102d;
+        border: 1px solid #35264d;
+    }
+
+    .history-name {
+        font-weight: 600;
+    }
+
+    .history-date {
+        color: #c9bfdc;
+        font-size: 10px;
+        margin-top: 3px;
+    }
+
+    .pdf-chip {
+        display: inline-block;
+        background: #e52c45;
+        border-radius: 5px;
+        padding: 5px 7px;
+        margin-right: 7px;
+        font-size: 10px;
+        font-weight: 800;
+    }
+
+    .status-chip {
+        display: inline-block;
+        background: #087c2d;
+        border-radius: 20px;
+        padding: 5px 8px;
+        color: white;
+        font-size: 10px;
+        font-weight: 700;
+        white-space: nowrap;
+    }
+
+    .match-chip {
+        flex-shrink: 0;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        white-space: nowrap;
+        padding: 7px 12px;
+        border-radius: 20px;
+        background: #253b32;
+        color: #7df0b0;
+        font-size: 12px;
+        font-weight: 600;
+    }
+
+    .role-name {
+         flex: 1;
+         min-width: 0;
+         color: #ffffff;
+         font-size: 15px;
+         font-weight: 600;
+         white-space: normal;
+         overflow-wrap: break-word;
+         word-break: normal;
+    }
+
+    /* FEATURE CARDS */
+    .feature-card {
+        background: #17102d;
+        border: 1px solid #554073;
+        border-radius: 14px;
+        min-height: 70px;
+        padding: 7px 3px;
+        text-align: center;
+    }
+
+    .feature-icon {
+        font-size: 24px;
+        color: #ed50f9;
+    }
+
+    .feature-title {
+        font-size: 11px;
+        color: white;
+        font-weight: 600;
+        margin-top: 3px;
+    }
+
+    /* GENERAL ELEMENTS */
+    .stAlert {
+        border-radius: 12px;
+    }
+
+    h1, h2, h3, h4, p, label {
+        color: var(--text);
+    }
+
+    [data-testid="stMetric"] {
+        background: #17102d;
+        border: 1px solid #493365;
+        padding: 10px;
+        border-radius: 12px;
+    }
+
+    a {
+        color: #ef72ff !important;
+    }
+
+    /* DESKTOP COMPACT LAYOUT */
+    @media (min-width: 1100px) {
+        .intro {
+            font-size: 16px;
         }
 
-        .content-panel {
-            padding: 12px;
+        .upload-shell {
+            padding: 10px;
+        }
+
+        .upload-inner {
+            padding: 10px;
+        }
+
+        .panel {
+            padding: 9px;
         }
     }
-</style>
-""", unsafe_allow_html=True)
 
-st.markdown("""
-<div class="main-header">
-    <h2>🧠 AI Resume Analyzer &amp; Job Matcher</h2>
-    <p>Smart career assistance platform</p>
-</div>
-""", unsafe_allow_html=True)
+    /* TABLET AND MOBILE */
+    @media (max-width: 900px) {
+        .block-container {
+            padding-left: .7rem !important;
+            padding-right: .7rem !important;
+        }
 
+        .intro {
+            font-size: 15px;
+        }
 
-# ==========================================
-# CUSTOM NAVIGATION
-# ==========================================
+        .panel-heading {
+            font-size: 16px;
+        }
 
-if "selected_page" not in st.session_state:
-    st.session_state["selected_page"] = "Resume Analyzer"
+        .brand-title {
+            font-size: 15px;
+        }
+    }
 
-left_col, right_col = st.columns([0.78, 2.22], gap="medium")
-
-with left_col:
-    st.markdown('<div class="nav-panel">', unsafe_allow_html=True)
-    st.markdown("### NAVIGATION")
-
-    pages = [
-        "Resume Analyzer",
-        "Analysis Results",
-        "Download Analysis",
-        "Job Search",
-        "Analysis History",
-    ]
-
-    for option in pages:
-        if st.button(
-            option,
-            key=f"navigation_{option}",
-            type="primary" if st.session_state["selected_page"] == option else "secondary",
-            use_container_width=True,
-        ):
-            st.session_state["selected_page"] = option
-            st.rerun()
-
-    st.markdown("</div>", unsafe_allow_html=True)
-
-page = st.session_state["selected_page"]
+    </style>
+    """,
+    #unsafe_allow_html=True,
+)
 
 
-# ==========================================
-# SKILL ALIASES
-# ==========================================
-
-SKILL_ALIASES = {
-    "Python": ["python"],
-    "Java": ["java"],
-    "Dart": ["dart"],
-    "C": ["c programming", "language c"],
-    "Flutter": ["flutter"],
-    "SQL": ["sql", "mysql", "sqlite", "postgresql"],
-    "Git": ["git", "github"],
-    "REST APIs": ["rest api", "rest apis", "restful api"],
-    "Firebase": ["firebase", "firestore"],
-    "OOP": [
-        "oop",
-        "object-oriented programming",
-        "object oriented programming"
-    ],
-    "Data Structures": ["data structures", "data structure", "dsa"],
-    "Debugging": ["debugging", "debug"],
-    "Testing": ["testing", "unit testing", "pytest"],
-    "HTML": ["html"],
-    "CSS": ["css"],
-    "JavaScript": ["javascript"],
-    "Pandas": ["pandas"],
-    "NumPy": ["numpy"],
-    "Machine Learning": ["machine learning", "scikit-learn"],
-    "FastAPI": ["fastapi"],
-    "Flask": ["flask"],
-    "Docker": ["docker"],
-    "Linux": ["linux"],
-    "Spring Boot": ["spring boot", "springboot"],
-    "JDBC": ["jdbc", "java database connectivity"],
-    "Maven": ["maven"],
-    "React": ["react", "react.js", "reactjs"],
-    "Excel": ["excel", "microsoft excel", "ms excel"],
-    "Data Visualization": [
-        "data visualization",
-        "data visualisation",
-        "matplotlib",
-        "seaborn",
-        "power bi",
-        "tableau"
-    ],
-    "Statistics": ["statistics", "statistical analysis"],
-}
-
-
-# ==========================================
-# JOB ROLE PROFILES
-# ==========================================
-
-JOB_ROLES = {
-    "Python Developer": [
-        "Python", "OOP", "Data Structures", "SQL", "Git",
-        "REST APIs", "Pandas", "NumPy", "Flask", "FastAPI",
-        "Testing", "Debugging", "Docker", "Linux"
-    ],
-
-    "Java Developer": [
-        "Java", "OOP", "Data Structures", "SQL", "Git",
-        "REST APIs", "Testing", "Debugging", "Spring Boot",
-        "JDBC", "Maven", "Linux"
-    ],
-
-    "Flutter Developer": [
-        "Flutter", "Dart", "OOP", "Git", "REST APIs",
-        "Firebase", "SQL", "Testing", "Debugging"
-    ],
-
-    "Backend Developer": [
-        "Python", "Java", "OOP", "SQL", "Git", "REST APIs",
-        "FastAPI", "Flask", "Spring Boot", "Docker",
-        "Linux", "Testing", "Debugging"
-    ],
-
-    "Data Analyst": [
-        "Python", "SQL", "Pandas", "NumPy", "Excel",
-        "Data Visualization", "Statistics"
-    ],
-
-    "Frontend Developer": [
-        "HTML", "CSS", "JavaScript", "React", "Git",
-        "REST APIs", "Testing", "Debugging"
-    ],
-
-    "Machine Learning Engineer": [
-        "Python", "OOP", "Data Structures", "Pandas",
-        "NumPy", "Machine Learning", "SQL", "Git", "Testing"
-    ],
-}
-
-
-# ==========================================
+# =========================================================
 # HELPER FUNCTIONS
-# ==========================================
+# =========================================================
 
 def extract_text(pdf_bytes):
     """Extract selectable text from a PDF resume."""
@@ -275,96 +481,198 @@ def extract_text(pdf_bytes):
         ).strip()
 
 
-def detect_skills(text):
-    """Detect supported skills."""
-
-    found = []
-    normalized_text = text.lower()
-
-    for skill, aliases in SKILL_ALIASES.items():
-        for alias in aliases:
-            pattern = (
-                r"(?<![a-z0-9+#])"
-                + re.escape(alias)
-                + r"(?![a-z0-9+#])"
-            )
-
-            if re.search(pattern, normalized_text):
-                found.append(skill)
-                break
-
-    return sorted(found)
-
-
 def calculate_similarity(resume_text, job_description):
-    """Calculate TF-IDF cosine similarity."""
+    """Calculate TF-IDF cosine similarity between resume and role profile."""
 
     if not resume_text.strip() or not job_description.strip():
         return 0
 
     try:
         vectorizer = TfidfVectorizer(stop_words="english")
-
         vectors = vectorizer.fit_transform([
             resume_text,
             job_description
         ])
-
         score = cosine_similarity(
             vectors[0:1],
             vectors[1:2]
         )[0][0]
-
         return round(float(score) * 100)
 
     except ValueError:
         return 0
 
 
-def recommend_roles(resume_skills):
-    """Recommend roles based on detected skills."""
+def find_job_role(user_input):
+    """Normalize a user-entered job title without a predefined role list."""
 
-    recommendations = []
-    candidate_skills = set(resume_skills)
+    if not user_input or not user_input.strip():
+        return None
 
-    for role, required_skills in JOB_ROLES.items():
+    return " ".join(user_input.strip().split())
 
-        required = set(required_skills)
-        matched = sorted(candidate_skills & required)
-        missing = sorted(required - candidate_skills)
 
-        score = (
-            round(len(matched) / len(required) * 100)
-            if required else 0
+def safe_json_list(value):
+    """Safely read JSON lists from SQLite records."""
+
+    if isinstance(value, list):
+        return value
+
+    try:
+        parsed = json.loads(value or "[]")
+        return parsed if isinstance(parsed, list) else []
+    except (TypeError, json.JSONDecodeError):
+        return []
+
+
+def get_current_recommendations(resume_text):
+    """Return Gemini role recommendations for the current resume."""
+
+    if not resume_text or not resume_text.strip():
+        return []
+
+    # Avoid calling Gemini again on every Streamlit rerun for the same resume.
+    resume_key = str(hash(resume_text))
+    cached_key = st.session_state.get("recommendations_resume_key")
+    saved = st.session_state.get("role_recommendations", [])
+
+    if saved and cached_key == resume_key:
+        return saved[:5]
+
+    with st.spinner("Gemini is analyzing your resume and recommending roles..."):
+        resume_skills = extract_resume_skills(resume_text)
+
+        if not resume_skills:
+            st.session_state["role_recommendations"] = []
+            st.session_state["recommendations_resume_key"] = resume_key
+            return []
+
+        recommendations = generate_role_recommendations(
+            resume_text,
+            resume_skills
         )
 
-        recommendations.append({
-            "Job Role": role,
-            "Skill Coverage (%)": score,
-            "Matching Skills": ", ".join(matched),
-            "Skills Not Detected": ", ".join(missing),
-        })
+    recommendations = recommendations or []
+    st.session_state["role_recommendations"] = recommendations[:5]
+    st.session_state["recommendations_resume_key"] = resume_key
+    return recommendations[:5]
 
-    return sorted(
-        recommendations,
-        key=lambda item: item["Skill Coverage (%)"],
-        reverse=True
+
+# =========================================================
+# COMPLETE RESUME ANALYSIS FUNCTION
+# =========================================================
+
+def run_resume_analysis(resume_text, job_description):
+
+    resume_skills = extract_resume_skills(resume_text)
+
+    if not resume_skills:
+        st.error(
+            "Gemini could not extract skills from this resume. "
+            "Check your Gemini API key, model availability, and resume text."
+        )
+        return False
+
+    job_title = find_job_role(job_description)
+
+    with st.spinner("Gemini is generating the required job skills..."):
+        ai_profile = generate_skill_profile(job_title)
+
+    if not ai_profile or not ai_profile.get("skills"):
+        st.error(
+            "Gemini could not generate the job skill profile. "
+            "Please check your API configuration and try again."
+        )
+        return False
+
+    job_skills = ai_profile["skills"]
+    role_for_similarity = (
+        ai_profile.get("role", job_title)
+        + " "
+        + " ".join(job_skills)
+    )
+    skill_source = "Gemini AI"
+
+    resume_skill_map = {
+        skill.strip().casefold(): skill.strip()
+        for skill in resume_skills
+        if isinstance(skill, str) and skill.strip()
+    }
+    job_skill_map = {
+        skill.strip().casefold(): skill.strip()
+        for skill in job_skills
+        if isinstance(skill, str) and skill.strip()
+    }
+
+    matched_skills = sorted(
+        job_skill_map[key]
+        for key in job_skill_map
+        if key in resume_skill_map
+    )
+    missing_skills = sorted(
+        job_skill_map[key]
+        for key in job_skill_map
+        if key not in resume_skill_map
     )
 
+    coverage = (
+        round(len(matched_skills) / len(job_skill_map) * 100)
+        if job_skill_map else 0
+    )
 
-def find_job_role(user_input):
-    normalized_input = " ".join(user_input.lower().split())
+    similarity = calculate_similarity(
+        resume_text,
+        role_for_similarity
+    )
 
-    for role in JOB_ROLES:
-        if normalized_input == role.lower():
-            return role
+    with st.spinner("Gemini is finding suitable job roles..."):
+        recommendations = generate_role_recommendations(
+            resume_text,
+            resume_skills
+        )
 
-    return None
+    recommendations = recommendations or []
+    recommendation_source = "Gemini AI" if recommendations else "Unavailable"
+
+    st.session_state["role_recommendations"] = recommendations[:5]
+    st.session_state["recommendations_resume_key"] = str(hash(resume_text))
+
+    report = {
+        "job_description": job_description,
+        "resume_skills": resume_skills,
+        "job_skills": job_skills,
+        "matched_skills": matched_skills,
+        "missing_skills": missing_skills,
+        "coverage": coverage,
+        "similarity": similarity,
+        "recommendations": recommendations[:5],
+        "skill_source": skill_source,
+        "recommendation_source": recommendation_source,
+    }
+
+    save_analysis(
+        coverage=coverage,
+        similarity=similarity,
+        resume_skills=resume_skills,
+        matched_skills=matched_skills,
+        missing_skills=missing_skills,
+        recommendations=recommendations[:5]
+    )
+
+    st.session_state["latest_analysis"] = report
+    st.session_state["last_job_description"] = job_description
+    st.session_state["last_resume_skills"] = resume_skills
+    st.session_state["selected_page"] = "Analysis Results"
+
+    return True
 
 
-# ==========================================
+# =========================================================
 # SESSION STATE
-# ==========================================
+# =========================================================
+
+if "selected_page" not in st.session_state:
+    st.session_state["selected_page"] = "Resume Analyzer"
 
 if "latest_analysis" not in st.session_state:
     st.session_state["latest_analysis"] = None
@@ -372,740 +680,885 @@ if "latest_analysis" not in st.session_state:
 if "job_role_input" not in st.session_state:
     st.session_state["job_role_input"] = ""
 
+if "role_recommendations" not in st.session_state:
+    st.session_state["role_recommendations"] = []
 
-with right_col:
-    
-    # ==========================================
-    # PAGE 1: RESUME ANALYZER
-    # ==========================================
 
-    if page == "Resume Analyzer":
+# =========================================================
+# SIDEBAR NAVIGATION
+# =========================================================
 
-        # Read previously uploaded resume before rendering
-        # the recommendation section.
+PAGES = [
+    ("💬", "Resume Analyzer"),
+    ("📝", "Analysis Results"),
+    ("📥", "Download Analysis"),
+    ("🔍", "Job Search"),
+    ("◷", "Analysis History"),
+]
 
-        resume_file = st.session_state.get("resume_upload")
+with st.sidebar:
+
+    st.markdown(
+        """
+        <div class="brand">
+            <div class="brand-icon">🧠</div>
+            <div>
+                <div class="brand-title">
+                    AI Resume Assistant
+                </div>
+                <div class="brand-subtitle">
+                    Resume Analyzer &amp; Job Matcher
+                </div>
+            </div>
+        </div>
+        """,
+        unsafe_allow_html=True
+    )
+
+    for icon, page_name in PAGES:
+
+        is_active = (
+            st.session_state["selected_page"] == page_name
+        )
+
+        if st.button(
+            f"{icon}   {page_name}",
+            key=f"nav_{page_name}",
+            type="primary" if is_active else "secondary",
+            use_container_width=True
+        ):
+
+            st.session_state["selected_page"] = page_name
+            st.rerun()
+
+    st.markdown(
+        '<div class="sidebar-rule"></div>',
+        unsafe_allow_html=True
+    )
+
+    st.caption("AI-powered career assistance")
+
+
+page = st.session_state["selected_page"]
+
+
+# =========================================================
+# PAGE 1: RESUME ANALYZER DASHBOARD
+# =========================================================
+
+if page == "Resume Analyzer":
+
+    left_col, right_col = st.columns(
+        [1.65, 1.05],
+        gap="large"
+    )
+
+    # -----------------------------------------------------
+    # LEFT SECTION
+    # -----------------------------------------------------
+
+    with left_col:
+
+        render_html(
+            """
+            <div class="intro">
+                Analyze your resume, find the best job matches,
+                and grow your career.
+            </div>
+            """,
+            unsafe_allow_html=True
+        )
+
+        # Upload design.
+
+        render_html(
+            """
+            <div class="upload-shell">
+                <div class="upload-inner">
+                    <div class="pdf-icon">📄</div>
+
+                    <div class="upload-title">
+                        Upload Your Resume
+                    </div>
+
+                    <div class="upload-subtitle">
+                        Drag &amp; drop your resume (PDF) here,
+                        or click to browse
+                    </div>
+                </div>
+            </div>
+
+            <div class="upload-meta">
+                Supported format: PDF
+                &nbsp; | &nbsp;
+                Max size: 10 MB
+            </div>
+            """,
+            unsafe_allow_html=True
+        )
+
+        uploaded_file = st.file_uploader(
+            "Choose PDF",
+            type=["pdf"],
+            key="resume_upload",
+            help="Upload a PDF resume up to 10 MB."
+        )
+
         resume_text = ""
 
-        if resume_file is not None:
+        if uploaded_file is not None:
 
-            if resume_file.size > 5 * 1024 * 1024:
-                st.error("Please upload a PDF smaller than 5 MB.")
+            if uploaded_file.size > MAX_FILE_SIZE:
 
-            else:
-                try:
-                    resume_text = extract_text(
-                        resume_file.getvalue()
-                    )
-                except Exception:
-                    st.error("Could not read this PDF.")
-
-        # ==========================================
-        # RECOMMENDED JOB ROLES
-        # ==========================================
-
-        with st.container(border=True):
-
-            st.subheader(
-                "✨ Recommended Job Roles for Your Resume"
-            )
-
-            st.caption(
-                "Based on the skills detected from your resume, "
-                "here are the best matching job roles."
-            )
-
-            if resume_text:
-
-                resume_skills_for_recommendation = detect_skills(
-                    resume_text
+                st.error(
+                    "The selected PDF is larger than 10 MB."
                 )
-
-                if resume_skills_for_recommendation:
-
-                    role_recommendations = recommend_roles(
-                        resume_skills_for_recommendation
-                    )[:3]
-
-                    recommendation_columns = st.columns(3)
-
-                    for index, role in enumerate(role_recommendations):
-
-                        with recommendation_columns[index]:
-
-                            with st.container(border=True):
-
-                                st.markdown(
-                                    f"**{role['Job Role']}**"
-                                )
-
-                                st.metric(
-                                    "Skill Match",
-                                    f"{role['Skill Coverage (%)']}%"
-                                )
-
-                                st.progress(
-                                    role["Skill Coverage (%)"] / 100
-                                )
-
-                                st.caption(
-                                    "Matched skills: "
-                                    + (
-                                        role["Matching Skills"]
-                                        or "None detected"
-                                    )
-                                )
-
-                                if st.button(
-                                    "Use This Role",
-                                    key=f"use_role_{index}",
-                                    use_container_width=True
-                                ):
-
-                                    st.session_state["job_role_input"] = (
-                                        role["Job Role"]
-                                    )
-
-                                    st.rerun()
-
-                else:
-
-                    st.info(
-                        "No supported skills detected in this resume."
-                    )
 
             else:
 
-                st.info(
-                    "Upload your resume below to see your "
-                    "recommended job roles."
-                )
-
-        # ==========================================
-        # RESUME ANALYZER
-        # ==========================================
-
-        with st.container(border=True):
-
-            st.title("Resume Analyzer")
-
-            st.caption(
-                "Upload your resume and analyze your skills."
-            )
-
-            st.subheader("Upload Your Resume")
-
-            uploaded_file = st.file_uploader(
-                "Choose your resume in PDF format",
-                type=["pdf"],
-                key="resume_upload"
-            )
-
-            if uploaded_file is not None and not resume_text:
-
                 try:
+
                     resume_text = extract_text(
                         uploaded_file.getvalue()
                     )
 
                     if resume_text:
+
                         st.success(
-                            "Resume text extracted successfully!"
+                            f"Ready to analyze: {uploaded_file.name}"
                         )
+
                     else:
+
                         st.warning(
-                            "No readable text found. "
+                            "No selectable text was found. "
                             "Please upload a text-based PDF."
                         )
 
-                except Exception:
+                except Exception as error:
+
                     st.error(
-                        "Could not read this PDF. "
-                        "Please upload a valid PDF."
+                        f"Could not read this PDF: {error}"
                     )
 
-            st.subheader("Enter Job Role")
+        # Job role input.
 
-            job_role_input = st.text_input(
-                "Job role",
-                placeholder=(
-                    "e.g. Python Developer, Junior Backend Engineer"
-                ),
-                label_visibility="collapsed",
-                key="job_role_input"
-            )
+        render_html(
+            """
+            <div class="section-label">
+                💼 &nbsp; Enter Job Role (optional)
+            </div>
+            """,
+            #unsafe_allow_html=True
+        )
 
-            if st.button(
-                "Analyze Skills",
-                type="primary",
-                use_container_width=True
-            ):
+        job_role_input = st.text_input(
+            "Job role",
+            placeholder=(
+                "e.g., Flutter Developer, Python Backend Engineer, AI Engineer..."
+            ),
+            label_visibility="collapsed",
+            key="job_role_input"
+        )
 
-                if not resume_text:
-                    st.error("Please upload a readable PDF.")
+        # Analyze button.
 
-                elif not job_role_input.strip():
-                    st.error("Please enter a job role.")
+        if st.button(
+            "✨  Analyze Resume  →",
+            type="primary",
+            use_container_width=True,
+            key="analyze_resume_button"
+        ):
 
-                else:
+            if uploaded_file is None:
 
-                    resume_skills = detect_skills(resume_text)
-                    job_description = job_role_input.strip()
+                st.error("Please upload your resume first.")
 
-                    matched_role = find_job_role(job_description)
+            elif uploaded_file.size > MAX_FILE_SIZE:
 
-                    if matched_role:
+                st.error(
+                    "Please upload a PDF smaller than 10 MB."
+                )
 
-                        job_skills = JOB_ROLES[matched_role]
+            elif not resume_text:
 
-                        role_for_similarity = (
-                            matched_role + " " + " ".join(job_skills)
-                        )
+                st.error("No readable text found in this PDF.")
 
-                        skill_source = "Predefined role profile"
+            else:
 
-                    else:
+                role_to_analyze = job_role_input.strip()
 
-                        with st.spinner(
-                            "Generating job skill profile..."
-                        ):
+                # If no role is entered, ask Gemini to recommend roles
+                # and use its top recommendation for the comparison.
 
-                            ai_profile = generate_skill_profile(
-                                job_description
-                            )
+                try:
+                    if not role_to_analyze:
+                        resume_skills = extract_resume_skills(resume_text)
 
-                        if ai_profile and ai_profile.get("skills"):
-
-                            job_skills = ai_profile["skills"]
-
-                            role_for_similarity = (
-                                ai_profile["role"]
-                                + " "
-                                + " ".join(job_skills)
-                            )
-
-                            skill_source = ai_profile["source"]
-
-                        else:
+                        if not resume_skills:
                             st.error(
-                                "Could not generate a skill profile. "
-                                "Check your Gemini API configuration."
+                                "Gemini could not extract skills from your resume. "
+                                "Please check your API key and try again."
                             )
                             st.stop()
 
-                    resume_skill_map = {
-                        skill.lower(): skill
-                        for skill in resume_skills
-                    }
+                        with st.spinner(
+                            "Gemini is finding the best job role for your resume..."
+                        ):
+                            auto_recommendations = generate_role_recommendations(
+                                resume_text,
+                                resume_skills
+                            )
 
-                    job_skill_map = {
-                        skill.lower(): skill
-                        for skill in job_skills
-                    }
+                        if not auto_recommendations:
+                            st.error(
+                                "Gemini could not recommend a suitable role. "
+                                "Please enter a job role manually and try again."
+                            )
+                            st.stop()
 
-                    matched_skills = sorted(
-                        job_skill_map[key]
-                        for key in job_skill_map
-                        if key in resume_skill_map
-                    )
-
-                    missing_skills = sorted(
-                        job_skill_map[key]
-                        for key in job_skill_map
-                        if key not in resume_skill_map
-                    )
-
-                    coverage = (
-                        round(
-                            len(matched_skills)
-                            / len(job_skill_map) * 100
-                        )
-                        if job_skill_map else 0
-                    )
-
-                    similarity = calculate_similarity(
-                        resume_text,
-                        role_for_similarity
-                    )
-
-                    recommendations = recommend_roles(resume_skills)
-
-                    report = {
-                        "job_description": job_description,
-                        "resume_skills": resume_skills,
-                        "job_skills": job_skills,
-                        "matched_skills": matched_skills,
-                        "missing_skills": missing_skills,
-                        "coverage": coverage,
-                        "similarity": similarity,
-                        "recommendations": recommendations,
-                        "skill_source": skill_source,
-                    }
-
-                    try:
-
-                        save_analysis(
-                            coverage=coverage,
-                            similarity=similarity,
-                            resume_skills=resume_skills,
-                            matched_skills=matched_skills,
-                            missing_skills=missing_skills,
-                            recommendations=recommendations[:3]
-                        )
-
-                        st.session_state["latest_analysis"] = report
-
-                        st.session_state["last_job_description"] = (
-                            job_description
-                        )
-
-                        st.session_state["last_resume_skills"] = (
-                            resume_skills
-                        )
-
-                        st.success(
-                            "Analysis completed and saved successfully!"
-                        )
-
+                        role_to_analyze = auto_recommendations[0]["Job Role"]
                         st.info(
-                            "Open Analysis Results from the left navigation."
+                            "Gemini selected your closest role match: "
+                            + role_to_analyze
                         )
 
-                    except Exception as error:
-                        st.error(
-                            f"Could not save analysis: {error}"
+                    completed = run_resume_analysis(
+                        resume_text,
+                        role_to_analyze
+                    )
+
+                    if completed:
+                        st.success(
+                            "Resume analysis completed and saved."
                         )
-    # ==========================================
-    # PAGE 2: ANALYSIS RESULTS
-    # ==========================================
+                        st.rerun()
 
-    elif page == "Analysis Results":
+                except Exception as error:
+                    st.error(f"Analysis failed: {error}")
 
-        st.title("Analysis Results")
+        # Bottom feature cards.
 
-        report = st.session_state.get("latest_analysis")
+        st.write("")
 
-        if not report:
+        feature_cols = st.columns(4)
 
-            st.info(
-                "No analysis available in this session. "
-                "Please analyze your resume first."
-            )
+        feature_data = [
+            ("📊", "Extract Skills"),
+            ("🎯", "Match Jobs"),
+            ("📚", "Find Gaps"),
+            ("💡", "Get Suggestions"),
+        ]
+
+        for col, (icon, title) in zip(
+            feature_cols,
+            feature_data
+        ):
+
+            with col:
+
+                render_html(
+                    f"""
+                    <div class="feature-card">
+                        <div class="feature-icon">
+                            {icon}
+                        </div>
+
+                        <div class="feature-title">
+                            {title}
+                        </div>
+                    </div>
+                    """,
+                    unsafe_allow_html=True
+                )
+
+    # -----------------------------------------------------
+    # RIGHT SECTION
+    # -----------------------------------------------------
+
+    with right_col:
+
+        # Recent analysis panel.
+
+        history = [
+            dict(row)
+            for row in (get_analysis_history() or [])
+        ]
+
+        render_html(
+            """
+
+              <div class="panel">
+                 <div class="panel-heading">
+                  
+                  📋 Recent Analyses
+             </div>
+    """
+)
+        if history:
+
+            for item in history[:3]:
+
+                created = item.get(
+                    "created_at",
+                    "Date unavailable"
+                )
+
+                render_html(
+                    f"""
+                    <div class="history-row">
+                        <div>
+                            <span class="pdf-chip">PDF</span>
+
+                            <span class="history-name">
+                                Analysis #{item.get('id', '')}
+                            </span>
+
+                            <div class="history-date">
+                                {created}
+                            </div>
+                        </div>
+
+                        <span class="status-chip">
+                            ✓ Saved
+                        </span>
+                    </div>
+                    """,
+                    #unsafe_allow_html=True
+                )
 
         else:
 
-            st.caption(
-                f"Skill profile source: {report['skill_source']}"
+            st.markdown(
+                """
+                <div class="history-row">
+                    Your completed analyses will appear here.
+                </div>
+                """,
+                #unsafe_allow_html=True
             )
 
-            col1, col2, col3 = st.columns(3)
+        st.markdown("</div>", unsafe_allow_html=True)
 
-            col1.metric(
-                "Resume Skills",
-                len(report["resume_skills"])
-            )
+        # Recommended job roles.
 
-            col2.metric(
-                "Job Skills",
-                len(report["job_skills"])
-            )
+        recommendations = get_current_recommendations(
+            resume_text
+        )
 
-            col3.metric(
-                "Matched Skills",
-                len(report["matched_skills"])
-            )
+        render_html(
+            """
+            <div class="panel">
+                <div class="panel-heading">
+                    💼 Recommended Job Roles
+                </div>
+            """,
+           # unsafe_allow_html=True
+        )
 
-            st.subheader(
-                f"Skill Coverage: {report['coverage']}%"
-            )
+        if recommendations:
 
-            st.progress(report["coverage"] / 100)
+            for role in recommendations[:5]:
 
-            st.subheader(
-                f"Text Similarity: {report['similarity']}%"
-            )
+                role_name = role.get("Job Role", "Job role")
+                score = int(role.get("Skill Coverage (%)", 0))
 
-            st.progress(report["similarity"] / 100)
-
-            st.caption(
-                "Skill coverage measures detected skill overlap. "
-                "Text similarity measures lexical similarity using TF-IDF. "
-                "Neither score represents hiring probability."
-            )
-
-            st.divider()
-
-            st.subheader("Skills Found in Resume")
-
-            st.write(
-                ", ".join(report["resume_skills"])
-                or "No supported skills detected."
-            )
-
-            st.subheader("Matching Skills")
-
-            if report["matched_skills"]:
-                st.success(", ".join(report["matched_skills"]))
-            else:
-                st.info("No matching skills detected.")
-
-            st.subheader("Skills Not Detected in Resume")
-
-            if report["missing_skills"]:
-                st.warning(", ".join(report["missing_skills"]))
-            else:
-                st.success("All detected job skills were found.")
-
-            st.divider()
-
-            st.header("Recommended Job Roles")
-
-            for role in report["recommendations"][:3]:
-
-                with st.expander(
-                    f"{role['Job Role']} — "
-                    f"{role['Skill Coverage (%)']}% skill coverage"
-                ):
-
-                    st.write(
-                        "**Matching skills:**",
-                        role["Matching Skills"] or "None detected"
-                    )
-
-                    st.write(
-                        "**Skills not detected:**",
-                        role["Skills Not Detected"] or "None"
-                    )
-
-            st.caption(
-                "Recommendations are based on detected skills "
-                "and the available role profiles."
-            )
-
-
-    # ==========================================
-    # PAGE 3: DOWNLOAD ANALYSIS
-    # ==========================================
-
-    elif page == "Download Analysis":
-
-        st.title("Download Your Analysis")
-
-        report = st.session_state.get("latest_analysis")
-
-        if not report:
-
-            st.info(
-                "Please analyze your resume first to generate reports."
-            )
+                st.markdown(
+                    f"""
+                    <div class="role-row">
+                         <div class="role-name">{role_name}</div>
+                        <div class="match-chip">{score}% Match</div>
+                    </div>
+                     """,
+                     unsafe_allow_html=True
+                )
 
         else:
 
-            st.write(
-                f"**Job Role:** {report['job_description']}"
+             st.markdown(
+                """
+                <div class="role-row">
+                    Upload a resume to see recommended roles.
+                </div>
+                """,
+                 unsafe_allow_html=True
             )
 
-            st.write(
-                f"**Skill Coverage:** {report['coverage']}%"
-            )
-
-            st.write(
-                f"**Text Similarity:** {report['similarity']}%"
-            )
-
-            download_report = {
-                "resume_skills": report["resume_skills"],
-                "job_description_skills": report["job_skills"],
-                "matched_skills": report["matched_skills"],
-                "missing_skills": report["missing_skills"],
-                "skill_coverage_percent": report["coverage"],
-                "text_similarity_percent": report["similarity"],
-                "recommended_roles": report["recommendations"][:3],
-            }
-
-            json_data = json.dumps(
-                download_report,
-                indent=4
-            )
-
-            csv_data = pd.DataFrame([
-                {
-                    "Job Role": item["Job Role"],
-                    "Skill Coverage (%)": item["Skill Coverage (%)"],
-                    "Matching Skills": item["Matching Skills"],
-                    "Skills Not Detected": item["Skills Not Detected"],
-                }
-                for item in report["recommendations"]
-            ]).to_csv(index=False)
-
-            col1, col2 = st.columns(2)
-
-            with col1:
-
-                st.download_button(
-                    "Download JSON Report",
-                    data=json_data,
-                    file_name="resume_analysis.json",
-                    mime="application/json",
-                    use_container_width=True
-                )
-
-            with col2:
-
-                st.download_button(
-                    "Download CSV Report",
-                    data=csv_data,
-                    file_name="job_role_recommendations.csv",
-                    mime="text/csv",
-                    use_container_width=True
-                )
+        render_html("</div>", unsafe_allow_html=True)
 
 
-    # ==========================================
-    # PAGE 4: JOB SEARCH
-    # ==========================================
+# =========================================================
+# PAGE 2: ANALYSIS RESULTS
+# =========================================================
 
-    elif page == "Job Search":
+elif page == "Analysis Results":
 
-        st.title("Search Jobs Across All Platforms")
+    st.title("Analysis Results")
+
+    report = st.session_state.get("latest_analysis")
+
+    if not report:
+
+        st.info(
+            "No analysis is available in this session. "
+            "Analyze your resume first, or view saved records "
+            "in Analysis History."
+        )
+
+    else:
 
         st.caption(
-            "Explore job opportunities across multiple platforms."
+            f"Skill profile source: {report['skill_source']}"
         )
 
-        search_role = st.session_state.get(
-            "last_job_description",
-            ""
+        col1, col2, col3 = st.columns(3)
+
+        col1.metric(
+            "Resume Skills",
+            len(report["resume_skills"])
         )
 
-        if not search_role:
+        col2.metric(
+            "Job Skills",
+            len(report["job_skills"])
+        )
 
-            search_role = st.text_input(
-                "Enter Job Role",
-                placeholder="e.g. Python Developer"
+        col3.metric(
+            "Matched Skills",
+            len(report["matched_skills"])
+        )
+
+        st.subheader(
+            f"Skill Coverage: {report['coverage']}%"
+        )
+
+        st.progress(
+            report["coverage"] / 100
+        )
+
+        st.subheader(
+            f"Text Similarity: {report['similarity']}%"
+        )
+
+        st.progress(
+            report["similarity"] / 100
+        )
+
+        st.caption(
+            "Skill coverage measures detected skill overlap. "
+            "Text similarity uses TF-IDF cosine similarity. "
+            "Neither score represents hiring probability."
+        )
+
+        st.divider()
+
+        st.subheader("Skills Found in Resume")
+
+        st.write(
+            ", ".join(report["resume_skills"])
+            or "No supported skills detected."
+        )
+
+        st.subheader("Matching Skills")
+
+        if report["matched_skills"]:
+
+            st.success(
+                ", ".join(report["matched_skills"])
+            )
+
+        else:
+
+            st.info("No matching skills detected.")
+
+        st.subheader("Skills Not Detected in Resume")
+
+        if report["missing_skills"]:
+
+            st.warning(
+                ", ".join(report["missing_skills"])
             )
 
         else:
 
             st.success(
-                f"Selected Job Role: {search_role}"
+                "All detected job skills were found."
             )
 
-            if st.button("Change Job Role"):
+        st.divider()
 
-                st.session_state.pop(
-                    "last_job_description",
-                    None
+        st.header("Recommended Job Roles")
+
+        for role in report["recommendations"][:5]:
+
+            with st.expander(
+                f"{role['Job Role']} — "
+                f"{role['Skill Coverage (%)']}% skill coverage"
+            ):
+
+                st.write(
+                    "**Matching skills:**",
+                    role.get("Matching Skills") or "None detected"
                 )
 
-                st.rerun()
+                st.write(
+                    "**Skills not detected:**",
+                    role.get("Skills Not Detected") or "None detected"
+                )
 
-        if search_role:
 
-            st.divider()
+# =========================================================
+# PAGE 3: DOWNLOAD ANALYSIS
+# =========================================================
+
+elif page == "Download Analysis":
+
+    st.title("Download Your Analysis")
+
+    report = st.session_state.get("latest_analysis")
+
+    if not report:
+
+        st.info(
+            "Please analyze your resume first to generate a report."
+        )
+
+    else:
+
+        st.write(
+            f"**Job Role:** {report['job_description']}"
+        )
+
+        st.write(
+            f"**Skill Coverage:** {report['coverage']}%"
+        )
+
+        st.write(
+            f"**Text Similarity:** {report['similarity']}%"
+        )
+
+        download_report = {
+            "resume_skills": report["resume_skills"],
+            "job_description": report["job_description"],
+            "job_description_skills": report["job_skills"],
+            "matched_skills": report["matched_skills"],
+            "missing_skills": report["missing_skills"],
+            "skill_coverage_percent": report["coverage"],
+            "text_similarity_percent": report["similarity"],
+            "recommended_roles": report["recommendations"][:5],
+        }
+
+        json_data = json.dumps(
+            download_report,
+            indent=4
+        )
+
+        csv_data = pd.DataFrame([
+            {
+                "Job Role": item["Job Role"],
+                "Skill Coverage (%)": item["Skill Coverage (%)"],
+                "Matching Skills": item.get(
+                    "Matching Skills", ""
+                ),
+                "Skills Not Detected": item.get(
+                    "Skills Not Detected", ""
+                ),
+            }
+            for item in report["recommendations"]
+        ]).to_csv(index=False)
+
+        col1, col2 = st.columns(2)
+
+        with col1:
+
+            st.download_button(
+                "Download JSON Report",
+                data=json_data,
+                file_name="resume_analysis.json",
+                mime="application/json",
+                use_container_width=True
+            )
+
+        with col2:
+
+            st.download_button(
+                "Download CSV Report",
+                data=csv_data,
+                file_name="job_role_recommendations.csv",
+                mime="text/csv",
+                use_container_width=True
+            )
+
+
+# =========================================================
+# PAGE 4: JOB SEARCH
+# =========================================================
+
+elif page == "Job Search":
+
+    st.title("Search Jobs Across All Platforms")
+
+    st.caption(
+        "Explore job opportunities across multiple platforms."
+    )
+
+    previous_role = st.session_state.get(
+        "last_job_description",
+        ""
+    )
+
+    search_role = st.text_input(
+        "Enter Job Role",
+        value=previous_role,
+        placeholder="e.g. Python Developer",
+        key="job_search_role"
+    )
+
+    if search_role.strip():
+
+        st.divider()
+
+        try:
 
             platform_links = get_platform_search_links(
-                job_title=search_role,
+                job_title=search_role.strip(),
                 location="India"
             )
 
-            for platform in platform_links:
+            if platform_links:
 
-                st.link_button(
-                    f"Search on {platform['platform']}",
-                    platform["url"],
-                    use_container_width=True
+                for platform in platform_links:
+
+                    st.link_button(
+                        f"Search on {platform['platform']}",
+                        platform["url"],
+                        use_container_width=True
+                    )
+
+            else:
+
+                st.info(
+                    "No job search links were returned."
                 )
 
-        else:
+        except Exception as error:
 
-            st.info(
-                "Enter a job role or analyze your resume first."
+            st.error(
+                f"Could not create job search links: {error}"
             )
 
+    else:
 
-    # ==========================================
-    # PAGE 5: ANALYSIS HISTORY
-    # ==========================================
-
-    elif page == "Analysis History":
-
-        st.title("Previous Analysis History")
-
-        st.caption(
-            "View and manage your previously saved analyses."
+        st.info(
+            "Enter a job role to search across job platforms."
         )
 
-        history = get_analysis_history()
 
-        if history:
+# =========================================================
+# PAGE 5: ANALYSIS HISTORY
+# =========================================================
 
-            st.write(
-                f"Total saved analyses: {len(history)}"
-            )
+elif page == "Analysis History":
 
-            for item in history:
+    st.title("Analysis History")
 
-                with st.container(border=True):
+    st.caption(
+        "View and manage analyses saved in your SQLite database."
+    )
 
-                    st.subheader(
-                        f"Analysis #{item['id']}"
+    history = [
+        dict(row)
+        for row in (get_analysis_history() or [])
+    ]
+
+    if history:
+
+        st.write(
+            f"Total saved analyses: {len(history)}"
+        )
+
+        for item in history:
+
+            analysis_id = item.get("id")
+
+            with st.container(border=True):
+
+                st.subheader(
+                    f"Analysis #{analysis_id}"
+                )
+
+                st.caption(
+                    item.get(
+                        "created_at",
+                        "Date unavailable"
                     )
-
-                    st.caption(item["created_at"])
-
-                    col1, col2 = st.columns(2)
-
-                    col1.metric(
-                        "Skill Coverage",
-                        f"{item['skill_coverage']}%"
-                    )
-
-                    col2.metric(
-                        "Text Similarity",
-                        f"{item['text_similarity']}%"
-                    )
-
-                    with st.expander("View Saved Details"):
-
-                        st.write(
-                            "**Resume Skills:**",
-                            ", ".join(
-                                json.loads(item["resume_skills"])
-                            )
-                        )
-
-                        st.write(
-                            "**Matched Skills:**",
-                            ", ".join(
-                                json.loads(item["matched_skills"])
-                            )
-                        )
-
-                        st.write(
-                            "**Missing Skills:**",
-                            ", ".join(
-                                json.loads(item["missing_skills"])
-                            )
-                        )
-
-                        saved_recommendations = json.loads(
-                            item["recommendations"]
-                        )
-
-                        st.write("**Recommended Roles:**")
-
-                        for role in saved_recommendations:
-
-                            st.write(
-                                f"- {role['Job Role']}: "
-                                f"{role['Skill Coverage (%)']}% coverage"
-                            )
-
-                    if st.button(
-                        "Delete This Analysis",
-                        key=f"delete_analysis_{item['id']}"
-                    ):
-
-                        st.session_state["delete_analysis_id"] = (
-                            item["id"]
-                        )
-
-                        st.rerun()
-
-            # Confirm individual deletion
-            if "delete_analysis_id" in st.session_state:
-
-                delete_id = st.session_state["delete_analysis_id"]
-
-                st.warning(
-                    f"Confirm deletion of Analysis #{delete_id}?"
                 )
 
                 col1, col2 = st.columns(2)
 
-                with col1:
-
-                    if st.button(
-                        "Confirm Delete",
-                        type="primary",
-                        use_container_width=True
-                    ):
-
-                        delete_analysis(delete_id)
-
-                        del st.session_state["delete_analysis_id"]
-
-                        st.rerun()
-
-                with col2:
-
-                    if st.button(
-                        "Cancel",
-                        use_container_width=True
-                    ):
-
-                        del st.session_state["delete_analysis_id"]
-
-                        st.rerun()
-
-            st.divider()
-
-            if st.button("Clear All History"):
-
-                st.session_state["confirm_clear_history"] = True
-
-            if st.session_state.get(
-                "confirm_clear_history",
-                False
-            ):
-
-                st.warning(
-                    "This will permanently delete all saved analyses."
+                col1.metric(
+                    "Skill Coverage",
+                    f"{item.get('skill_coverage', 0)}%"
                 )
 
-                col1, col2 = st.columns(2)
+                col2.metric(
+                    "Text Similarity",
+                    f"{item.get('text_similarity', 0)}%"
+                )
 
-                with col1:
+                with st.expander("View Saved Details"):
 
-                    if st.button(
-                        "Yes, Delete All",
-                        type="primary",
-                        use_container_width=True
-                    ):
+                    st.write(
+                        "**Resume Skills:**",
+                        ", ".join(
+                            safe_json_list(
+                                item.get("resume_skills")
+                            )
+                        )
+                    )
 
-                        clear_analysis_history()
+                    st.write(
+                        "**Matched Skills:**",
+                        ", ".join(
+                            safe_json_list(
+                                item.get("matched_skills")
+                            )
+                        )
+                    )
 
-                        st.session_state[
-                            "confirm_clear_history"
-                        ] = False
+                    st.write(
+                        "**Missing Skills:**",
+                        ", ".join(
+                            safe_json_list(
+                                item.get("missing_skills")
+                            )
+                        )
+                    )
 
-                        st.session_state.pop(
-                            "delete_analysis_id",
-                            None
+                    saved_recommendations = safe_json_list(
+                        item.get("recommendations")
+                    )
+
+                    st.write("**Recommended Roles:**")
+
+                    for role in saved_recommendations:
+
+                        st.write(
+                            f"- {role.get('Job Role', 'Role')}: "
+                            f"{role.get('Skill Coverage (%)', 0)}% coverage"
                         )
 
-                        st.rerun()
+                if st.button(
+                    "Delete This Analysis",
+                    key=f"delete_analysis_{analysis_id}"
+                ):
 
-                with col2:
+                    st.session_state["delete_analysis_id"] = (
+                        analysis_id
+                    )
 
-                    if st.button(
-                        "Cancel",
-                        use_container_width=True
-                    ):
+                    st.rerun()
 
-                        st.session_state[
-                            "confirm_clear_history"
-                        ] = False
+        # Confirm individual deletion.
 
-                        st.rerun()
+        if "delete_analysis_id" in st.session_state:
 
-        else:
+            delete_id = st.session_state["delete_analysis_id"]
 
-            st.info("No analyses saved yet.")
-
-            st.write(
-                "Analyze your resume to start building your history."
+            st.warning(
+                f"Confirm deletion of Analysis #{delete_id}?"
             )
 
+            confirm_col, cancel_col = st.columns(2)
 
+            with confirm_col:
+
+                if st.button(
+                    "Confirm Delete",
+                    type="primary",
+                    use_container_width=True
+                ):
+
+                    delete_analysis(delete_id)
+
+                    st.session_state.pop(
+                        "delete_analysis_id",
+                        None
+                    )
+
+                    st.rerun()
+
+            with cancel_col:
+
+                if st.button(
+                    "Cancel",
+                    use_container_width=True
+                ):
+
+                    st.session_state.pop(
+                        "delete_analysis_id",
+                        None
+                    )
+
+                    st.rerun()
+
+        st.divider()
+
+        # Clear complete history.
+
+        if st.button("Clear All History"):
+
+            st.session_state["confirm_clear_history"] = True
+
+        if st.session_state.get(
+            "confirm_clear_history",
+            False
+        ):
+
+            st.warning(
+                "This will permanently delete all saved analyses."
+            )
+
+            confirm_col, cancel_col = st.columns(2)
+
+            with confirm_col:
+
+                if st.button(
+                    "Yes, Delete All",
+                    type="primary",
+                    use_container_width=True
+                ):
+
+                    clear_analysis_history()
+
+                    st.session_state[
+                        "confirm_clear_history"
+                    ] = False
+
+                    st.session_state.pop(
+                        "delete_analysis_id",
+                        None
+                    )
+
+                    st.rerun()
+
+            with cancel_col:
+
+                if st.button(
+                    "Cancel Clear",
+                    use_container_width=True
+                ):
+
+                    st.session_state[
+                        "confirm_clear_history"
+                    ] = False
+
+                    st.rerun()
+
+    else:
+
+        st.info("No analyses saved yet.")
+
+        st.write(
+            "Analyze your resume to start building your history."
+        )
